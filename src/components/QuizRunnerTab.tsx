@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { get, set } from 'idb-keyval';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   BookOpen,
@@ -9,6 +10,7 @@ import {
   FileText,
   Flag,
   ListChecks,
+  X,
 } from 'lucide-react';
 import type { OpenAnswerAttempts, Quiz, UserAnswers } from '../types/quiz';
 import { QuestionNavigator } from './QuestionNavigator';
@@ -22,6 +24,18 @@ interface QuizRunnerTabProps {
   onGoToGenerator: () => void;
 }
 
+function formatUnansweredNotice(count: number): string {
+  if (count === 1) {
+    return 'Pozostało 1 pytanie bez odpowiedzi.';
+  }
+  const mod10 = count % 10;
+  const mod100 = count % 100;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
+    return `Pozostały ${count} pytania bez odpowiedzi.`;
+  }
+  return `Pozostało ${count} pytań bez odpowiedzi.`;
+}
+
 export function QuizRunnerTab({
   quizzes,
   activeQuiz,
@@ -33,6 +47,7 @@ export function QuizRunnerTab({
   const [userAnswers, setUserAnswers] = useState<UserAnswers>({});
   const [openAnswers, setOpenAnswers] = useState<OpenAnswerAttempts>({});
   const [isSubmitted, setIsSubmitted] = useState(false);
+  const [isFinishModalOpen, setIsFinishModalOpen] = useState(false);
 
   const openAnswersStorageKey = activeQuiz ? `quiz-open-answers-${activeQuiz.id}` : null;
 
@@ -49,6 +64,17 @@ export function QuizRunnerTab({
     };
   }, [openAnswersStorageKey]);
 
+  useEffect(() => {
+    if (!isFinishModalOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsFinishModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isFinishModalOpen]);
+
   const handleQuizChange = (quizId: string) => {
     const found = quizzes.find((q) => q.id === quizId);
     if (found) {
@@ -57,6 +83,7 @@ export function QuizRunnerTab({
       setUserAnswers({});
       setOpenAnswers({});
       setIsSubmitted(false);
+      setIsFinishModalOpen(false);
     }
   };
 
@@ -68,6 +95,7 @@ export function QuizRunnerTab({
       void set(openAnswersStorageKey, {});
     }
     setIsSubmitted(false);
+    setIsFinishModalOpen(false);
   };
 
   const handleSelfGradeOpenQuestion = async (questionId: string, isCorrect: boolean) => {
@@ -170,6 +198,7 @@ export function QuizRunnerTab({
   const answeredCount = questions.filter(
     (q) => (navigatorAnswers[q.id]?.length ?? 0) > 0,
   ).length;
+  const unansweredCount = totalQuestions - answeredCount;
 
   const handleOpenAnswerChange = (value: string) => {
     setOpenAnswers((prev) => {
@@ -213,20 +242,31 @@ export function QuizRunnerTab({
             </p>
           </div>
 
-          {quizzes.length > 1 && (
-            <select
-              aria-label="Zmień aktywny test"
-              value={activeQuiz.id}
-              onChange={(e) => handleQuizChange(e.target.value)}
-              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none"
+          <div className="flex flex-wrap items-center gap-3">
+            {quizzes.length > 1 && (
+              <select
+                aria-label="Zmień aktywny test"
+                value={activeQuiz.id}
+                onChange={(e) => handleQuizChange(e.target.value)}
+                className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none"
+              >
+                {quizzes.map((q) => (
+                  <option key={q.id} value={q.id}>
+                    {q.title}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setIsFinishModalOpen(true)}
+              className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700"
             >
-              {quizzes.map((q) => (
-                <option key={q.id} value={q.id}>
-                  {q.title}
-                </option>
-              ))}
-            </select>
-          )}
+              <Flag className="h-4 w-4" />
+              <span>Zakończ test</span>
+            </button>
+          </div>
         </div>
 
         <div className="mt-4">
@@ -350,38 +390,27 @@ export function QuizRunnerTab({
           )}
 
           {/* Navigation Controls */}
-          <div className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-5">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setCurrentIndex((prev) => Math.max(0, prev - 1))}
-                disabled={safeIndex === 0}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                <ArrowLeft className="h-4 w-4" />
-                <span>Poprzednie pytanie</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() =>
-                  setCurrentIndex((prev) => Math.min(totalQuestions - 1, prev + 1))
-                }
-                disabled={safeIndex === totalQuestions - 1}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                <span>Następne pytanie</span>
-                <ArrowRight className="h-4 w-4" />
-              </button>
-            </div>
+          <div className="mt-8 flex items-center justify-between gap-3 border-t border-slate-100 pt-5">
+            <button
+              type="button"
+              onClick={() => setCurrentIndex((prev) => Math.max(0, prev - 1))}
+              disabled={safeIndex === 0}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              <span>Poprzednie pytanie</span>
+            </button>
 
             <button
               type="button"
-              onClick={() => setIsSubmitted(true)}
-              className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700"
+              onClick={() =>
+                setCurrentIndex((prev) => Math.min(totalQuestions - 1, prev + 1))
+              }
+              disabled={safeIndex === totalQuestions - 1}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
             >
-              <Flag className="h-4 w-4" />
-              <span>Zakończ i sprawdź test</span>
+              <span>Następne pytanie</span>
+              <ArrowRight className="h-4 w-4" />
             </button>
           </div>
         </div>
@@ -393,6 +422,88 @@ export function QuizRunnerTab({
           onJumpToQuestion={(idx) => setCurrentIndex(idx)}
         />
       </div>
+
+      {isFinishModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="finish-quiz-modal-title"
+          onClick={() => setIsFinishModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <div
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                    unansweredCount > 0
+                      ? 'bg-amber-50 text-amber-600'
+                      : 'bg-emerald-50 text-emerald-600'
+                  }`}
+                >
+                  {unansweredCount > 0 ? (
+                    <AlertTriangle className="h-5 w-5" />
+                  ) : (
+                    <Flag className="h-5 w-5" />
+                  )}
+                </div>
+                <h3
+                  id="finish-quiz-modal-title"
+                  className="text-lg font-semibold text-slate-900"
+                >
+                  Czy na pewno chcesz zakończyć test?
+                </h3>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setIsFinishModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                aria-label="Zamknij okno"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-2 text-sm leading-relaxed text-slate-600">
+              {unansweredCount > 0 ? (
+                <p className="rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 font-medium text-amber-900">
+                  {formatUnansweredNotice(unansweredCount)}
+                </p>
+              ) : (
+                <p>
+                  Odpowiedziano na wszystkie pytania ({answeredCount} z {totalQuestions}).
+                </p>
+              )}
+              <p>Po zakończeniu testu zobaczysz wyniki oraz szczegółowe podsumowanie.</p>
+            </div>
+
+            <div className="mt-6 flex flex-wrap items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setIsFinishModalOpen(false)}
+                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Anuluj
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsFinishModalOpen(false);
+                  setIsSubmitted(true);
+                }}
+                className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700"
+              >
+                <Flag className="h-4 w-4" />
+                <span>Tak, zakończ</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

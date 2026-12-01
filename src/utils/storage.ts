@@ -1,6 +1,8 @@
 import { createStore, del, get, set, values } from 'idb-keyval';
 import type { Quiz, QuizQuestion } from '../types/quiz';
 
+export type SavedQuiz = Quiz;
+
 const API_KEY_STORAGE_KEY = 'quiz_ai_gemini_api_key';
 const MODEL_STORAGE_KEY = 'quiz_ai_selected_model';
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
@@ -183,6 +185,55 @@ export async function removeQuestionDiagram(
 
   await set(quizId, updatedQuiz, quizStore);
   return updatedQuiz;
+}
+
+export async function removeQuestionFromQuiz(
+  quizId: string,
+  questionId: string,
+): Promise<SavedQuiz | null> {
+  const quiz = await get<Quiz>(quizId, quizStore);
+  if (!quiz) return null;
+
+  const updatedQuiz: SavedQuiz = {
+    ...quiz,
+    questions: quiz.questions.filter((q) => q.id !== questionId),
+  };
+
+  await set(quizId, updatedQuiz, quizStore);
+  return updatedQuiz;
+}
+
+export async function createQuizFromQuestions(
+  title: string,
+  questions: QuizQuestion[],
+  sourceQuiz?: SavedQuiz,
+): Promise<SavedQuiz> {
+  const trimmedTitle = title.trim();
+  const fallbackTitle = sourceQuiz
+    ? `${sourceQuiz.title} - błędne odpowiedzi`
+    : 'Nowy test';
+
+  const clonedQuestions: QuizQuestion[] = questions.map((q, index) => ({
+    ...q,
+    id: `q-${index + 1}-${crypto.randomUUID()}`,
+    number: index + 1,
+    options: q.options.map((opt) => ({ ...opt })),
+    pdfMarkedOptionIds: [...q.pdfMarkedOptionIds],
+    aiVerifiedOptionIds: [...q.aiVerifiedOptionIds],
+    officialCorrectOptionIds: [...q.officialCorrectOptionIds],
+  }));
+
+  const newQuiz: SavedQuiz = {
+    id: crypto.randomUUID(),
+    title: trimmedTitle || fallbackTitle,
+    createdAt: new Date().toISOString(),
+    sourceFileName: sourceQuiz?.sourceFileName,
+    pageCount: sourceQuiz?.pageCount,
+    questions: clonedQuestions,
+  };
+
+  await set(newQuiz.id, newQuiz, quizStore);
+  return newQuiz;
 }
 
 export function areOptionSetsEqual(a: string[], b: string[]): boolean {

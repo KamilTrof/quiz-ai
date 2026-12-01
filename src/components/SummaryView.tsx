@@ -2,13 +2,18 @@ import { useState } from 'react';
 import {
   AlertTriangle,
   Bot,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Edit3,
   FileCheck,
   ImageOff,
+  Play,
+  PlusCircle,
   RotateCcw,
+  Trash2,
+  X,
   XCircle,
 } from 'lucide-react';
 import type {
@@ -20,7 +25,12 @@ import type {
   SummaryFilter,
   UserAnswers,
 } from '../types/quiz';
-import { areOptionSetsEqual, removeQuestionDiagram } from '../utils/storage';
+import {
+  areOptionSetsEqual,
+  createQuizFromQuestions,
+  removeQuestionDiagram,
+  removeQuestionFromQuiz,
+} from '../utils/storage';
 
 interface SummaryViewProps {
   quiz: Quiz;
@@ -30,6 +40,7 @@ interface SummaryViewProps {
   onUpdateQuiz: (updatedQuiz: Quiz) => Promise<void>;
   onRetryQuiz: () => void;
   onGoToGenerator: () => void;
+  onStartCreatedQuiz?: (createdQuiz: Quiz) => void;
 }
 
 function evaluateQuestion(
@@ -76,6 +87,7 @@ export function SummaryView({
   onUpdateQuiz,
   onRetryQuiz,
   onGoToGenerator,
+  onStartCreatedQuiz,
 }: SummaryViewProps) {
   const [activeFilter, setActiveFilter] = useState<SummaryFilter>('all');
   const [expandedExplanations, setExpandedExplanations] = useState<Record<string, boolean>>({});
@@ -83,6 +95,16 @@ export function SummaryView({
   const [manualSelection, setManualSelection] = useState<string[]>([]);
   const [savingQuestionId, setSavingQuestionId] = useState<string | null>(null);
   const [removingDiagramId, setRemovingDiagramId] = useState<string | null>(null);
+  const [deletedQuestionIds, setDeletedQuestionIds] = useState<string[]>([]);
+  const [confirmDeleteQuestionId, setConfirmDeleteQuestionId] = useState<string | null>(null);
+  const [deletingQuestionId, setDeletingQuestionId] = useState<string | null>(null);
+  const [isCreatingIncorrectQuiz, setIsCreatingIncorrectQuiz] = useState(false);
+  const [incorrectQuizTitle, setIncorrectQuizTitle] = useState(
+    `${quiz.title} - błędne odpowiedzi`,
+  );
+  const [isSavingNewQuiz, setIsSavingNewQuiz] = useState(false);
+  const [createdQuizBanner, setCreatedQuizBanner] = useState<Quiz | null>(null);
+  const [createQuizError, setCreateQuizError] = useState<string | null>(null);
 
   const handleRemoveDiagram = async (questionId: string) => {
     setRemovingDiagramId(questionId);
@@ -96,7 +118,31 @@ export function SummaryView({
     }
   };
 
-  const evaluatedItems = quiz.questions.map((question) => {
+  const handleDeleteQuestion = async (questionId: string) => {
+    setDeletingQuestionId(questionId);
+    try {
+      const updated = await removeQuestionFromQuiz(quiz.id, questionId);
+      setDeletedQuestionIds((prev) =>
+        prev.includes(questionId) ? prev : [...prev, questionId],
+      );
+      setConfirmDeleteQuestionId(null);
+      if (manualEditQuestionId === questionId) {
+        setManualEditQuestionId(null);
+        setManualSelection([]);
+      }
+      if (updated) {
+        await onUpdateQuiz(updated);
+      }
+    } finally {
+      setDeletingQuestionId(null);
+    }
+  };
+
+  const visibleQuestions = quiz.questions.filter(
+    (q) => !deletedQuestionIds.includes(q.id),
+  );
+
+  const evaluatedItems = visibleQuestions.map((question) => {
     const userPick = userAnswers[question.id] ?? [];
     const openAttempt = openAnswers[question.id];
     const status = evaluateQuestion(question, userPick, openAttempt);
@@ -104,9 +150,11 @@ export function SummaryView({
   });
 
   const correctCount = evaluatedItems.filter((item) => item.status === 'CORRECT').length;
-  const incorrectCount = evaluatedItems.filter((item) => item.status === 'INCORRECT').length;
+  const incorrectItems = evaluatedItems.filter((item) => item.status === 'INCORRECT');
+  const incorrectCount = incorrectItems.length;
+  const incorrectQuestions = incorrectItems.map((item) => item.question);
   const disputedCount = evaluatedItems.filter((item) => item.status === 'DISPUTED').length;
-  const totalCount = quiz.questions.length;
+  const totalCount = visibleQuestions.length;
   const scorePercent = totalCount > 0 ? Math.round((correctCount / totalCount) * 100) : 0;
 
   const filteredItems = evaluatedItems.filter((item) => {
@@ -115,6 +163,35 @@ export function SummaryView({
     return true;
   });
 
+  const handleOpenCreateIncorrectQuiz = () => {
+    setIncorrectQuizTitle(`${quiz.title} - błędne odpowiedzi`);
+    setCreateQuizError(null);
+    setIsCreatingIncorrectQuiz(true);
+  };
+
+  const handleSaveIncorrectQuiz = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (incorrectQuestions.length === 0 || isSavingNewQuiz) return;
+
+    const trimmed = incorrectQuizTitle.trim();
+    if (!trimmed) {
+      setCreateQuizError('Podaj nazwę nowego testu.');
+      return;
+    }
+
+    setIsSavingNewQuiz(true);
+    setCreateQuizError(null);
+    try {
+      const created = await createQuizFromQuestions(trimmed, incorrectQuestions, quiz);
+      setCreatedQuizBanner(created);
+      setIsCreatingIncorrectQuiz(false);
+    } catch {
+      setCreateQuizError('Nie udało się zapisać nowego testu. Spróbuj ponownie.');
+    } finally {
+      setIsSavingNewQuiz(false);
+    }
+  };
+
   const toggleExplanation = (questionId: string) => {
     setExpandedExplanations((prev) => ({ ...prev, [questionId]: !prev[questionId] }));
   };
@@ -122,7 +199,7 @@ export function SummaryView({
   const handleOverrideKey = async (questionId: string, chosenOptionIds: string[]) => {
     setSavingQuestionId(questionId);
     try {
-      const updatedQuestions = quiz.questions.map((q) => {
+      const updatedQuestions = visibleQuestions.map((q) => {
         if (q.id !== questionId) return q;
         return {
           ...q,
@@ -180,6 +257,16 @@ export function SummaryView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {incorrectQuestions.length > 0 && (
+              <button
+                type="button"
+                onClick={handleOpenCreateIncorrectQuiz}
+                className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-rose-700"
+              >
+                <PlusCircle className="h-4 w-4" />
+                <span>Utwórz test z błędnych odpowiedzi</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onRetryQuiz}
@@ -197,6 +284,121 @@ export function SummaryView({
             </button>
           </div>
         </div>
+
+        {/* Inline Form: Create Quiz from Incorrect Answers */}
+        {isCreatingIncorrectQuiz && incorrectQuestions.length > 0 && (
+          <form
+            onSubmit={handleSaveIncorrectQuiz}
+            className="mt-5 rounded-xl border border-rose-200 bg-rose-50/60 p-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Nowy test z błędnych odpowiedzi ({incorrectQuestions.length})
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-600">
+                  Zostaną zapisane wszystkie opcje, wyjaśnienia, klucze i ilustracje wybranych pytań.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsCreatingIncorrectQuiz(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-white hover:text-slate-600"
+                aria-label="Zamknij formularz"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-3 flex flex-col gap-2.5 sm:flex-row sm:items-center">
+              <label htmlFor="incorrect-quiz-title" className="sr-only">
+                Nazwa nowego testu
+              </label>
+              <input
+                id="incorrect-quiz-title"
+                type="text"
+                value={incorrectQuizTitle}
+                onChange={(e) => {
+                  setIncorrectQuizTitle(e.target.value);
+                  setCreateQuizError(null);
+                }}
+                placeholder={`${quiz.title} - błędne odpowiedzi`}
+                className="flex-1 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none"
+              />
+              <div className="flex items-center gap-2">
+                <button
+                  type="submit"
+                  disabled={isSavingNewQuiz}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-sm font-semibold text-white shadow-xs hover:bg-rose-700 disabled:opacity-50"
+                >
+                  <Check className="h-4 w-4" />
+                  <span>{isSavingNewQuiz ? 'Zapisywanie...' : 'Zapisz nowy test'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsCreatingIncorrectQuiz(false)}
+                  className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Anuluj
+                </button>
+              </div>
+            </div>
+
+            {createQuizError && (
+              <p className="mt-2 text-xs font-medium text-rose-700">{createQuizError}</p>
+            )}
+          </form>
+        )}
+
+        {/* Confirmation Banner after Creating New Quiz */}
+        {createdQuizBanner && (
+          <div
+            role="status"
+            className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900"
+          >
+            <div className="flex items-start gap-2.5">
+              <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
+              <div>
+                <p className="font-semibold">
+                  Utworzono nowy test: „{createdQuizBanner.title}”
+                </p>
+                <p className="text-xs text-emerald-800">
+                  Zapisano {createdQuizBanner.questions.length} pytań w bazie testów.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {onStartCreatedQuiz ? (
+                <button
+                  type="button"
+                  onClick={() => onStartCreatedQuiz(createdQuizBanner)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  <span>Rozpocznij nowy test</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onGoToGenerator}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  <span>Przejdź do bazy testów</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setCreatedQuizBanner(null)}
+                className="rounded-lg p-1 text-emerald-700 hover:bg-emerald-100"
+                aria-label="Ukryj powiadomienie"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Summary Stats Pills + Filter Tabs */}
         <div className="mt-6 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-4">
@@ -247,6 +449,8 @@ export function SummaryView({
             const isExpanded = Boolean(expandedExplanations[question.id]);
             const isEditingManual = manualEditQuestionId === question.id;
             const isSaving = savingQuestionId === question.id;
+            const isConfirmingDelete = confirmDeleteQuestionId === question.id;
+            const isDeleting = deletingQuestionId === question.id;
             const isOpenQuestion =
               question.questionType === 'open' || question.options.length === 0;
             const hasPdfAnswer =
@@ -291,24 +495,57 @@ export function SummaryView({
                     )}
                   </div>
 
-                  {status === 'CORRECT' && (
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-800">
-                      <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                      Poprawna odpowiedź
-                    </span>
-                  )}
-                  {status === 'INCORRECT' && (
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-100 px-3 py-1 text-xs font-bold text-rose-800">
-                      <XCircle className="h-4 w-4 text-rose-600" />
-                      Błędna odpowiedź
-                    </span>
-                  )}
-                  {status === 'DISPUTED' && (
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-200/80 px-3 py-1 text-xs font-bold text-amber-900">
-                      <AlertTriangle className="h-4 w-4 text-amber-700" />
-                      Sporne z PDF (Wymaga weryfikacji)
-                    </span>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {status === 'CORRECT' && (
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-800">
+                        <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                        Poprawna odpowiedź
+                      </span>
+                    )}
+                    {status === 'INCORRECT' && (
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-100 px-3 py-1 text-xs font-bold text-rose-800">
+                        <XCircle className="h-4 w-4 text-rose-600" />
+                        Błędna odpowiedź
+                      </span>
+                    )}
+                    {status === 'DISPUTED' && (
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-200/80 px-3 py-1 text-xs font-bold text-amber-900">
+                        <AlertTriangle className="h-4 w-4 text-amber-700" />
+                        Sporne z PDF (Wymaga weryfikacji)
+                      </span>
+                    )}
+
+                    {isConfirmingDelete ? (
+                      <div className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-white px-2 py-1 shadow-2xs">
+                        <span className="text-xs font-medium text-rose-800">Usunąć?</span>
+                        <button
+                          type="button"
+                          disabled={isDeleting}
+                          onClick={() => handleDeleteQuestion(question.id)}
+                          className="rounded-md bg-rose-600 px-2 py-0.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                        >
+                          {isDeleting ? 'Usuwanie...' : 'Tak'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isDeleting}
+                          onClick={() => setConfirmDeleteQuestionId(null)}
+                          className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                        >
+                          Anuluj
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteQuestionId(question.id)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white/90 px-2.5 py-1 text-xs font-semibold text-slate-600 shadow-2xs hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>Usuń pytanie</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {/* Diagram if present */}
